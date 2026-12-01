@@ -4502,7 +4502,133 @@ async def update_specific_setting(
         logger.error(f"Failed to update setting: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-# Size and Billing Endpoints
+# Size, quota, and S3 move
+
+def _storage_policy():
+    try:
+        from ..SCLib_JobProcessing import SCLib_StoragePolicy as policy
+    except ImportError:
+        import SCLib_StoragePolicy as policy
+    return policy
+
+
+def _storage_quote(dataset: Dict[str, Any], dataset_uuid: str) -> Dict[str, Any]:
+    policy = _storage_policy()
+    local_bytes = 0 if not policy.counts_as_local(dataset) else policy.stored_bytes(dataset)
+    owner = policy.owner_email(dataset)
+    settings = policy.load_s3_settings(owner) if owner else {}
+    quote = policy.rate_quote(local_bytes, settings)
+    quote["quota_bytes"] = policy.quota_bytes()
+    quote["local_used_bytes"] = policy.user_local_bytes(owner) if owner else 0
+    quote["consent_current"] = policy.consent_is_current(
+        dataset.get("s3_consent"), quote["endpoint"], quote["bucket"]
+    )
+    quote["dataset_uuid"] = dataset_uuid
+    return quote
+
+
+class S3SettingsBody(BaseModel):
+    user_email: EmailStr
+    endpoint: Optional[str] = None
+    region: Optional[str] = None
+    bucket: Optional[str] = None
+    prefix: Optional[str] = None
+    access_key_id: Optional[str] = None
+    secret_access_key: Optional[str] = None
+
+
+class S3ConsentBody(BaseModel):
+    user_email: EmailStr
+
+
+@app.get("/api/v1/user/s3-settings")
+async def get_user_s3_settings(user_email: EmailStr):
+    policy = _storage_policy()
+    settings = policy.load_s3_settings(str(user_email))
+    return {"success": True, "s3": policy.public_s3(settings)}
+
+
+@app.put("/api/v1/user/s3-settings")
+async def put_user_s3_settings(body: S3SettingsBody):
+    policy = _storage_policy()
+    # The secret is stored on the user profile and is not part of the response.
+    fields = body.model_dump(exclude={"user_email"}) if hasattr(body, "model_dump") else body.dict(exclude={"user_email"})
+    saved = policy.save_s3_settings(str(body.user_email), fields)
+    return {"success": True, "s3": saved}
+
+
+@app.post("/api/v1/datasets/{identifier}/s3-consent")
+async def accept_s3_rate(identifier: str, body: S3ConsentBody):
+    policy = _storage_policy()
+    dataset_uuid = _resolve_dataset_identifier(identifier)
+    dataset = _get_dataset_by_uuid(dataset_uuid)
+    if not dataset:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    if not _user_is_dataset_owner(dataset, str(body.user_email)):
+        raise HTTPException(status_code=403, detail="Only the owner can accept the storage rate")
+    settings = policy.load_s3_settings(str(body.user_email))
+    if not policy.settings_complete(settings):
+        raise HTTPException(status_code=409, detail="Save S3 endpoint, bucket, and keys before accepting the rate")
+    pub = policy.public_s3(settings)
+    local_bytes = policy.stored_bytes(dataset) if policy.counts_as_local(dataset) else 0
+    consent = {
+        "rate_version": policy.rate_version(),
+        "usd_per_tb_month": policy.usd_per_tb_month(),
+        "estimated_bytes": local_bytes,
+        "estimated_monthly_usd": policy.monthly_usd(local_bytes),
+        "endpoint": pub["endpoint"],
+        "bucket": pub["bucket"],
+        "accepted_at": datetime.utcnow(),
+        "accepted_by": str(body.user_email).lower(),
+    }
+    with mongo_collection_by_type_context("visstoredatas") as collection:
+        collection.update_one({"uuid": dataset_uuid}, {"$set": {"s3_consent": consent}})
+    return {"success": True, "s3_consent": consent}
+
+
+@app.post("/api/v1/datasets/{identifier}/move-to-s3")
+async def queue_move_to_s3(identifier: str, body: S3ConsentBody):
+    policy = _storage_policy()
+    dataset_uuid = _resolve_dataset_identifier(identifier)
+    dataset = _get_dataset_by_uuid(dataset_uuid)
+    if not dataset:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    if not _user_is_dataset_owner(dataset, str(body.user_email)):
+        raise HTTPException(status_code=403, detail="Only the owner can move this dataset")
+    settings = policy.load_s3_settings(str(body.user_email))
+    pub = policy.public_s3(settings)
+    if not policy.consent_is_current(dataset.get("s3_consent"), pub["endpoint"], pub["bucket"]):
+        raise HTTPException(status_code=409, detail="Accept the current S3 rate for this destination before moving")
+    with mongo_collection_by_type_context("visstoredatas") as collection:
+        collection.update_one(
+            {"uuid": dataset_uuid},
+            {"$set": {
+                "status_before_s3_move": dataset.get("status") or "done",
+                "status": "s3 move queued",
+                "updated_at": datetime.utcnow(),
+            }},
+        )
+    return {"success": True, "status": "s3 move queued"}
+
+
+@app.post("/api/v1/datasets/{identifier}/s3-move-abort")
+async def abort_s3_move(identifier: str, body: S3ConsentBody):
+    dataset_uuid = _resolve_dataset_identifier(identifier)
+    dataset = _get_dataset_by_uuid(dataset_uuid)
+    if not dataset:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    if not _user_is_dataset_owner(dataset, str(body.user_email)):
+        raise HTTPException(status_code=403, detail="Only the owner can abort this move")
+    try:
+        from ..SCLib_JobProcessing.SCLib_S3Move import abort_partial
+    except ImportError:
+        from SCLib_S3Move import abort_partial
+    with mongo_collection_by_type_context("visstoredatas") as collection:
+        result = abort_partial(collection, dataset)
+    if not result.get("ok"):
+        raise HTTPException(status_code=409, detail=result.get("error") or "Abort failed")
+    return {"success": True, **result}
+
 
 @app.get("/api/v1/datasets/{identifier}/size")
 async def get_dataset_size(
@@ -4549,12 +4675,7 @@ async def get_dataset_size(
                     "storage_class": "STANDARD",
                     "replication": "3x"
                 },
-                "billing": {
-                    "storage_cost_per_month": "$0.023",  # TODO: Calculate based on size
-                    "data_transfer_cost": "$0.005",
-                    "processing_cost": "$0.012",
-                    "total_cost_this_month": "$0.040"
-                }
+                "billing": _storage_quote(dataset, dataset_uuid)
             }
         }
         

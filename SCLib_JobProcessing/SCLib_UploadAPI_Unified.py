@@ -284,6 +284,18 @@ def _deserialize_session(doc: Dict[str, Any]) -> Dict[str, Any]:
     session["uploaded_chunks"] = set(session.get("uploaded_chunks", []))
     return session
 
+def _refuse_if_local_storage_blocked(user_email: str, incoming_bytes: int) -> None:
+    try:
+        from .SCLib_StoragePolicy import StorageRefused, assert_can_write_local
+    except ImportError:
+        from SCLib_StoragePolicy import StorageRefused, assert_can_write_local
+    try:
+        assert_can_write_local(user_email, incoming_bytes)
+    except StorageRefused as exc:
+        status = 507 if exc.code == "disk_full" else 409
+        raise HTTPException(status_code=status, detail=f"{exc.code}: {exc}")
+
+
 def determine_upload_type(file_size: int) -> str:
     """Determine if file should use standard or chunked upload."""
     return "chunked" if file_size > LARGE_FILE_THRESHOLD else "standard"
@@ -545,6 +557,7 @@ async def upload_file(
                 file_size += len(chunk)
         
         expected_files_manifest = _parse_expected_files_manifest(expected_files)
+        _refuse_if_local_storage_blocked(user_email, file_size)
 
         # Determine upload type based on file size
         upload_type = determine_upload_type(file_size)
@@ -564,6 +577,8 @@ async def upload_file(
                 staged_file_size=file_size,
             )
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error uploading file: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -608,6 +623,7 @@ async def upload_file_by_path(
         
         # Get file info
         file_size = os.path.getsize(file_path)
+        _refuse_if_local_storage_blocked(user_email, file_size)
         # Use original_filename if provided (to preserve original names), otherwise use basename of file_path
         filename = original_filename if original_filename else os.path.basename(file_path)
         

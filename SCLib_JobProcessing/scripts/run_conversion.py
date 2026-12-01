@@ -858,7 +858,11 @@ class DatasetConverter:
         safe_chmod(directory, 0o755)
     
     def _upload_to_aws(self, directory: Path) -> None:
-        """Upload directory to AWS S3."""
+        """Legacy optional upload. Not the per-user S3 move.
+
+        User moves go through SCLib_S3Move, which reads that user's S3 settings
+        from MongoDB. This method is not that path.
+        """
         if not self.upload_to_aws:
             return
         

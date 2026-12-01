@@ -29,6 +29,18 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
+def _refuse_if_local_storage_blocked(user_email: str, incoming_bytes: int) -> None:
+    try:
+        from .SCLib_StoragePolicy import StorageRefused, assert_can_write_local
+    except ImportError:
+        from SCLib_StoragePolicy import StorageRefused, assert_can_write_local
+    try:
+        assert_can_write_local(user_email, incoming_bytes)
+    except StorageRefused as exc:
+        status = 507 if exc.code == "disk_full" else 409
+        raise HTTPException(status_code=status, detail=f"{exc.code}: {exc}")
+
+
 def _coerce_sensor_type(raw: Any) -> SensorType:
     if isinstance(raw, SensorType):
         return raw
@@ -158,6 +170,7 @@ def register_portal_large_upload_routes(
 
     @router.post("/api/upload/large/initiate", response_model=PortalLargeInitiateResponse)
     async def portal_large_initiate(request: PortalLargeInitiateRequest):
+        _refuse_if_local_storage_blocked(request.user_email, request.file_size)
         if request.file_size > max_file_size:
             raise HTTPException(
                 status_code=413,

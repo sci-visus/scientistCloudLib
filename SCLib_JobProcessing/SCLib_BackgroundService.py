@@ -136,6 +136,10 @@ class SCLib_BackgroundService:
             db = self.mongo_client[db_name]
             datasets_collection = db['visstoredatas']
             
+            move = self._claim_next_s3_move(datasets_collection)
+            if move:
+                self._process_s3_move(move)
+                return
             dataset = self._claim_next_conversion_dataset(datasets_collection)
             if dataset:
                 self._process_dataset_conversion(dataset)
@@ -178,6 +182,42 @@ class SCLib_BackgroundService:
             return_document=ReturnDocument.AFTER,
         )
 
+    def _claim_next_s3_move(self, datasets_collection):
+        now = utc_now()
+        return datasets_collection.find_one_and_update(
+            {"status": "s3 move queued"},
+            {"$set": {"status": "s3 moving", "updated_at": now}},
+            sort=[("updated_at", 1)],
+            return_document=ReturnDocument.AFTER,
+        )
+
+    def _process_s3_move(self, dataset: Dict[str, Any]) -> None:
+        dataset_uuid = dataset.get("uuid")
+        print(f"Moving dataset {dataset_uuid} to S3")
+        try:
+            from .SCLib_S3Move import perform_move
+        except ImportError:
+            from SCLib_S3Move import perform_move
+        db_name = self.settings.get('db_name', 'scientistcloud')
+        collection = self.mongo_client[db_name]['visstoredatas']
+        try:
+            result = perform_move(collection, dataset)
+        except Exception as exc:
+            print(f"S3 move failed for {dataset_uuid}: {exc}")
+            collection.update_one(
+                {'uuid': dataset_uuid},
+                {'$set': {
+                    'status': 's3 move failed',
+                    's3_move_error': str(exc),
+                    'updated_at': utc_now(),
+                }}
+            )
+            return
+        if result.get("ok"):
+            print(f"S3 move verified for {dataset_uuid}: {result.get('file_count')} files")
+        else:
+            print(f"S3 move failed for {dataset_uuid}: {result.get('error')}")
+
     def _heartbeat_conversion_lease(self, dataset_uuid: str) -> None:
         db_name = self.settings.get('db_name', 'scientistcloud')
         db = self.mongo_client[db_name]
@@ -210,6 +250,27 @@ class SCLib_BackgroundService:
         dataset_name = dataset.get('name', 'Unnamed Dataset')
         
         print(f"Processing conversion for dataset {dataset_uuid} ({dataset_name})")
+        owner = dataset.get("user_email") or dataset.get("user") or dataset.get("owner") or ""
+        try:
+            from .SCLib_StoragePolicy import StorageRefused, assert_can_write_local
+        except ImportError:
+            from SCLib_StoragePolicy import StorageRefused, assert_can_write_local
+        try:
+            assert_can_write_local(owner, 0)
+        except StorageRefused as blocked:
+            print(f"Storage blocked for dataset {dataset_uuid}: {blocked}")
+            datasets_collection = self.mongo_client[self.settings.get('db_name', 'scientistcloud')]['visstoredatas']
+            datasets_collection.update_one(
+                {'uuid': dataset_uuid},
+                {'$set': {
+                    'status': 'storage blocked',
+                    'storage_block_code': blocked.code,
+                    'conversion_last_error': str(blocked),
+                    'updated_at': utc_now(),
+                }}
+            )
+            self._release_conversion_lease(dataset_uuid)
+            return
         
         try:
             db_name = self.settings.get('db_name', 'scientistcloud')
