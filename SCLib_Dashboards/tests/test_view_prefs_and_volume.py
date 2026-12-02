@@ -26,6 +26,7 @@ from scientistCloudLib.SCLib_Dashboards.SCDash_volume_explorer import (  # noqa:
     logic_window_from_view,
     map_offset,
     mask_to_window,
+    mirror_x_for_slice_view,
     opacity_nodes,
     orient_box_read,
     plane_from_read,
@@ -172,6 +173,10 @@ class VolumeExplorerTests(unittest.TestCase):
         self.assertEqual(ordered.shape, (6, 5, 4))
         self.assertEqual(float(ordered[2, 1, 0]), 9.0)
         self.assertEqual(quality_for_box([[0, 0, 0], [200, 200, 200]], 0, limit=1_000_000), -3)
+        mirrored = mirror_x_for_slice_view(ordered)
+        self.assertEqual(mirrored.shape, ordered.shape)
+        self.assertEqual(float(mirrored[3, 1, 0]), 9.0)
+        self.assertEqual(float(mirrored[2, 1, 0]), 0.0)
 
     def test_plane_keeps_openvisus_order(self):
         upright = np.arange(6, dtype=np.float32).reshape(2, 3)

@@ -793,6 +793,11 @@ def compute_streamlines(vectors: Any, seeds: Sequence[Sequence[float]]):
     if vecs.ndim != 4 or vecs.shape[-1] < 3 or not seeds:
         return None
     nx, ny, nz, _ = vecs.shape
+    # Same X mirror as the scalar volume. Reversing X also reverses that
+    # velocity component, and the seeds move to the mirrored index.
+    vecs = np.flip(vecs, axis=0).copy()
+    vecs[..., 0] *= -1.0
+    seeds = [(float(nx - 1) - float(seed[0]), float(seed[1]), float(seed[2])) for seed in seeds]
     image = vtk.vtkImageData()
     image.SetDimensions(int(nx), int(ny), int(nz))
     image.SetSpacing(1.0, 1.0, 1.0)
@@ -829,6 +834,20 @@ def compute_streamlines(vectors: Any, seeds: Sequence[Sequence[float]]):
     return output
 
 
+def mirror_x_for_slice_view(array: Any) -> np.ndarray:
+    """Flip X so the top of the volume matches the slice.
+
+    The slice draws +X to the right and +Y up. Looking down on Z = 0
+    (that layer at the top) with +Y up puts +X on the left, so the
+    Mediterranean side appears mirrored. Y stays put: the two horizontal
+    axes are not swapped.
+    """
+    data = np.asarray(array)
+    if data.ndim == 0 or int(data.shape[0]) < 2:
+        return np.ascontiguousarray(data)
+    return np.ascontiguousarray(np.flip(data, axis=0))
+
+
 def volume_spacing(shape: Sequence[int], depth_axis: int = 2) -> Tuple[float, float, float]:
     """Stretch the depth axis so a flat dataset reads as a volume, not a slice."""
     dims = [max(int(shape[i]), 1) for i in range(3)]
@@ -848,6 +867,7 @@ def volume_mesh_state(array: Any, depth_axis: int = 2):
     data = np.asarray(array, dtype=np.float32)
     if data.ndim == 2:
         data = data[:, :, None]
+    data = mirror_x_for_slice_view(data)
     image = vtk.vtkImageData()
     image.SetDimensions(int(data.shape[0]), int(data.shape[1]), int(data.shape[2]))
     spacing = volume_spacing(data.shape, depth_axis)
