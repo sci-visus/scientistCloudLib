@@ -18,6 +18,7 @@ from scientistCloudLib.SCLib_Dashboards.SCDash_openvisus_load import (  # noqa: 
 )
 from scientistCloudLib.SCLib_Dashboards.SCDash_volume_explorer import (  # noqa: E402
     align_volume_axes,
+    axis_ranges_from_slice_box,
     apply_opacity_window,
     find_velocity,
     fraction_point,
@@ -101,6 +102,26 @@ class ViewPrefsTests(unittest.TestCase):
         self.assertEqual(prefs["timestep"], 12)
         self.assertEqual(load_dataset_view_prefs(collection, "mongo-1")["timestep"], 12)
         self.assertIsNone(load_dataset_view_prefs(collection, "missing"))
+
+    def test_view_box_is_kept_and_maps_back_onto_the_slice(self):
+        prefs = normalize_view_prefs({
+            "direction": 2,
+            "slice_box": {"x": [0.25, 0.5], "y": [0.1, 0.4], "ignored": 1},
+            "depth_box": [40, 10],
+            "depth_axis": "1",
+            "depth_zero_top": False,
+            "camera": {"position": [1, 2, 3]},
+        })
+        self.assertEqual(prefs["slice_box"], {"x": [0.25, 0.5], "y": [0.1, 0.4]})
+        self.assertEqual(prefs["depth_box"], [40, 10])
+        self.assertEqual(prefs["depth_axis"], 1)
+        self.assertFalse(prefs["depth_zero_top"])
+        self.assertNotIn("camera", prefs)
+        empty = normalize_view_prefs({"direction": 2, "slice_box": {"x": [0, 0], "y": [0, 1]}})
+        self.assertNotIn("slice_box", empty)
+        x_range, y_range = axis_ranges_from_slice_box(prefs["slice_box"], 101, 201)
+        self.assertEqual(x_range, [50.0, 100.0])
+        self.assertEqual(y_range, [40.0, 10.0])
 
     def test_owner_check_rejects_public_sessions(self):
         doc = {"user": "owner@example.com", "user_email": "owner@example.com"}

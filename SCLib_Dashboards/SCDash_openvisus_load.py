@@ -371,6 +371,52 @@ _COLORMAPS = {"linear", "log"}
 _OWNER_FIELDS = ("user", "user_email", "owner", "user_id")
 
 
+def _clean_unit_pair(value: object):
+    """A saved slice zoom, as fractions of the plot. Empty or inverted spans drop out."""
+    if not isinstance(value, (list, tuple)) or len(value) < 2:
+        return None
+    try:
+        lo = float(value[0])
+        hi = float(value[1])
+    except (TypeError, ValueError):
+        return None
+    if lo != lo or hi != hi:
+        return None
+    lo = min(max(lo, 0.0), 1.0)
+    hi = min(max(hi, 0.0), 1.0)
+    if hi < lo:
+        lo, hi = hi, lo
+    if hi - lo < 1e-6:
+        return None
+    return [lo, hi]
+
+
+def _clean_slice_box(value: object):
+    if not isinstance(value, dict):
+        return None
+    horizontal = _clean_unit_pair(value.get("x"))
+    vertical = _clean_unit_pair(value.get("y"))
+    if not horizontal or not vertical:
+        return None
+    return {"x": horizontal, "y": vertical}
+
+
+def _clean_depth_box(value: object):
+    """Depth-plot offsets, in the order the axis was drawn."""
+    if not isinstance(value, (list, tuple)) or len(value) < 2:
+        return None
+    try:
+        start = float(value[0])
+        end = float(value[1])
+    except (TypeError, ValueError):
+        return None
+    if start != start or end != end or abs(start) > 1e12 or abs(end) > 1e12:
+        return None
+    if start == end:
+        return None
+    return [start, end]
+
+
 def normalize_view_prefs(raw: object) -> Optional[dict]:
     """Keep the saved slice / volume fields and drop anything else."""
     if not isinstance(raw, dict):
@@ -456,6 +502,25 @@ def normalize_view_prefs(raw: object) -> Optional[dict]:
     window = (out.get("transfer_function") or {}).get("window")
     if isinstance(window, list) and window[0] > window[1]:
         out["transfer_function"]["window"] = [window[1], window[0]]
+    slice_box = _clean_slice_box(raw.get("slice_box"))
+    if slice_box:
+        out["slice_box"] = slice_box
+    depth_box = _clean_depth_box(raw.get("depth_box"))
+    if depth_box:
+        out["depth_box"] = depth_box
+    if raw.get("depth_axis") is not None:
+        try:
+            depth_axis = int(raw["depth_axis"])
+        except (TypeError, ValueError):
+            depth_axis = None
+        if depth_axis in (0, 1, 2):
+            out["depth_axis"] = depth_axis
+    if raw.get("depth_zero_top") is not None:
+        flag = raw.get("depth_zero_top")
+        if isinstance(flag, str):
+            out["depth_zero_top"] = flag.strip().lower() in ("1", "true", "yes", "on", "top")
+        else:
+            out["depth_zero_top"] = bool(flag)
     return out or None
 
 

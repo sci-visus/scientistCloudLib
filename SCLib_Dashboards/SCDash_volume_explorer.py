@@ -567,6 +567,30 @@ def logic_window_from_view(
     return [starts, ends]
 
 
+def axis_ranges_from_slice_box(box: Optional[dict], rows: int, cols: int):
+    """Plot ranges that show a saved slice zoom. Heatmap rows run top to bottom."""
+    if not isinstance(box, dict):
+        return None
+    horizontal = box.get("x")
+    vertical = box.get("y")
+    if (
+        not isinstance(horizontal, (list, tuple)) or len(horizontal) < 2
+        or not isinstance(vertical, (list, tuple)) or len(vertical) < 2
+    ):
+        return None
+    try:
+        x0, x1 = float(horizontal[0]), float(horizontal[1])
+        y0, y1 = float(vertical[0]), float(vertical[1])
+    except (TypeError, ValueError):
+        return None
+    xspan = max(int(cols) - 1, 1)
+    yspan = max(int(rows) - 1, 1)
+    return (
+        [min(x0, x1) * xspan, max(x0, x1) * xspan],
+        [max(y0, y1) * yspan, min(y0, y1) * yspan],
+    )
+
+
 def orient_box_read(array: Any) -> np.ndarray:
     """OpenVisus ``toNumPy`` reverses axes. A logic box comes back as (Z, Y, X)."""
     data = np.asarray(array)
