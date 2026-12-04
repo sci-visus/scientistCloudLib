@@ -123,6 +123,35 @@ class ViewPrefsTests(unittest.TestCase):
         self.assertEqual(x_range, [50.0, 100.0])
         self.assertEqual(y_range, [40.0, 10.0])
 
+    def test_polyline_and_transfer_curve_round_trip(self):
+        prefs = normalize_view_prefs({
+            "polyline": [
+                {"row": 0.1, "col": 0.2},
+                {"row": 0.8, "col": 0.9},
+                {"row": "bad", "col": 0.1},
+            ],
+            "transfer_function": {
+                "palette": "Viridis256",
+                "window": [31.1, 38.5],
+                "preset": "Viridis (matplotlib)",
+                "shadow": "0",
+                "edge": "1",
+                "user_preset": False,
+                "gaussians": [
+                    {"position": 0.4, "height": 0.8, "width": 0.3, "xBias": 0.1, "yBias": 0},
+                    {"position": 0.7, "height": 1, "width": 0.2},
+                ],
+            },
+        })
+        self.assertEqual(len(prefs["polyline"]), 2)
+        self.assertEqual(prefs["polyline"][0], {"row": 0.1, "col": 0.2})
+        curve = prefs["transfer_function"]
+        self.assertEqual(len(curve["gaussians"]), 2)
+        self.assertEqual(curve["gaussians"][1]["xBias"], 0.0)
+        self.assertEqual(curve["edge"], "1")
+        self.assertFalse(curve["user_preset"])
+        self.assertIsNone(normalize_view_prefs({"polyline": [{"row": 0.2, "col": 0.2}]}))
+
     def test_owner_check_rejects_public_sessions(self):
         doc = {"user": "owner@example.com", "user_email": "owner@example.com"}
         self.assertTrue(user_owns_dataset(doc, "Owner@Example.com"))

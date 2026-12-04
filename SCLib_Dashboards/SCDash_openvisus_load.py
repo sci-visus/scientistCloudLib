@@ -401,6 +401,56 @@ def _clean_slice_box(value: object):
     return {"x": horizontal, "y": vertical}
 
 
+def _clean_gaussians(value: object):
+    """Opacity bumps from the volume transfer-function editor."""
+    if not isinstance(value, list):
+        return None
+    gaussians = []
+    for item in value[:12]:
+        if not isinstance(item, dict):
+            continue
+        try:
+            position = float(item.get("position"))
+            height = float(item.get("height"))
+            width = float(item.get("width"))
+            x_bias = float(item.get("xBias", 0) or 0)
+            y_bias = float(item.get("yBias", 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        numbers = (position, height, width, x_bias, y_bias)
+        if any(number != number or abs(number) > 1e6 for number in numbers):
+            continue
+        gaussians.append({
+            "position": position,
+            "height": height,
+            "width": width,
+            "xBias": x_bias,
+            "yBias": y_bias,
+        })
+    return gaussians or None
+
+
+def _clean_polyline(value: object):
+    """Slice line corners as fractions of the displayed slice."""
+    if not isinstance(value, list):
+        return None
+    points = []
+    for item in value[:64]:
+        if not isinstance(item, dict):
+            continue
+        try:
+            row = float(item.get("row"))
+            col = float(item.get("col"))
+        except (TypeError, ValueError):
+            continue
+        if row != row or col != col or row < -0.05 or row > 1.05 or col < -0.05 or col > 1.05:
+            continue
+        points.append({"row": min(max(row, 0.0), 1.0), "col": min(max(col, 0.0), 1.0)})
+    if len(points) < 2:
+        return None
+    return points
+
+
 def _clean_depth_box(value: object):
     """Depth-plot offsets, in the order the axis was drawn."""
     if not isinstance(value, (list, tuple)) or len(value) < 2:
@@ -494,6 +544,23 @@ def normalize_view_prefs(raw: object) -> Optional[dict]:
                     continue
             if nodes:
                 clean_tf["opacity"] = nodes
+        gaussians = _clean_gaussians(transfer.get("gaussians"))
+        if gaussians:
+            clean_tf["gaussians"] = gaussians
+        preset = transfer.get("preset")
+        if isinstance(preset, str) and preset.strip():
+            clean_tf["preset"] = preset.strip()[:80]
+        for key in ("shadow", "edge"):
+            value = transfer.get(key)
+            if value is None or value == "":
+                continue
+            clean_tf[key] = str(value).strip()[:16]
+        if transfer.get("user_preset") is not None:
+            flag = transfer.get("user_preset")
+            if isinstance(flag, str):
+                clean_tf["user_preset"] = flag.strip().lower() in ("1", "true", "yes", "on")
+            else:
+                clean_tf["user_preset"] = bool(flag)
         if clean_tf:
             out["transfer_function"] = clean_tf
     if out.get("range_min") is not None and out.get("range_max") is not None:
@@ -515,6 +582,9 @@ def normalize_view_prefs(raw: object) -> Optional[dict]:
             depth_axis = None
         if depth_axis in (0, 1, 2):
             out["depth_axis"] = depth_axis
+    polyline = _clean_polyline(raw.get("polyline"))
+    if polyline:
+        out["polyline"] = polyline
     if raw.get("depth_zero_top") is not None:
         flag = raw.get("depth_zero_top")
         if isinstance(flag, str):
