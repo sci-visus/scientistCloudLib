@@ -502,14 +502,36 @@ def user_owns_dataset(document: Optional[dict], user_email: object) -> bool:
     return False
 
 
-def load_dataset_view_prefs(collection: Any, portal_uuid: object) -> Optional[dict]:
-    """Read view_prefs from visstoredatas. Missing or invalid prefs return None."""
+def find_dataset_document(collection: Any, portal_uuid: object, projection: Any = None):
+    """
+    The portal document for a dashboard id.
+
+    Owner pages pass the Mongo uuid. A public page for a linked IDX passes the
+    remote URL as ``uuid`` and omits the Mongo id, so also match the stored link.
+    """
     if collection is None or not portal_uuid:
         return None
+    key = str(portal_uuid).strip()
+    if not key:
+        return None
     try:
-        document = collection.find_one({"uuid": str(portal_uuid)}, {"view_prefs": 1})
+        document = collection.find_one({"uuid": key}, projection)
+        if document:
+            return document
+        if "://" not in key:
+            return None
+        for field in ("google_drive_link", "download_url", "viewer_url"):
+            document = collection.find_one({field: key}, projection)
+            if document:
+                return document
     except Exception:
         return None
+    return None
+
+
+def load_dataset_view_prefs(collection: Any, portal_uuid: object) -> Optional[dict]:
+    """Read view_prefs from visstoredatas. Missing or invalid prefs return None."""
+    document = find_dataset_document(collection, portal_uuid, {"view_prefs": 1})
     if not document:
         return None
     return normalize_view_prefs(document.get("view_prefs"))
@@ -528,7 +550,7 @@ def save_dataset_view_prefs(
     if collection is None or not portal_uuid:
         return False, "Dataset is not available"
     try:
-        document = collection.find_one({"uuid": str(portal_uuid)})
+        document = find_dataset_document(collection, portal_uuid)
     except Exception as ex:
         return False, f"Could not read dataset: {ex}"
     if not document:

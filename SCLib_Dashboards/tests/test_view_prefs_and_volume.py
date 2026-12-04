@@ -11,6 +11,7 @@ if ROOT not in sys.path:
 
 from scientistCloudLib.SCLib_Dashboards.SCDash_openvisus_load import (  # noqa: E402
     apply_openvisus_view_prefs,
+    load_dataset_view_prefs,
     normalize_view_prefs,
     user_owns_dataset,
     view_prefs_to_openvisus_config,
@@ -76,6 +77,30 @@ class ViewPrefsTests(unittest.TestCase):
         })
         entry = view_prefs_to_openvisus_config("local.idx", prefs)["datasets"][0]
         self.assertNotIn("palette-range", entry)
+
+    def test_public_link_loads_owner_saved_view(self):
+        class Collection:
+            def __init__(self):
+                self.docs = [{
+                    "uuid": "mongo-1",
+                    "user": "owner@example.com",
+                    "google_drive_link": "https://example.test/mod_visus?dataset=lk2160",
+                    "view_prefs": {"direction": 1, "timestep": 12, "palette": "Viridis256"},
+                }]
+
+            def find_one(self, query, projection=None):
+                for doc in self.docs:
+                    if all(doc.get(key) == value for key, value in query.items()):
+                        return doc
+                return None
+
+        collection = Collection()
+        link = "https://example.test/mod_visus?dataset=lk2160"
+        prefs = load_dataset_view_prefs(collection, link)
+        self.assertEqual(prefs["direction"], 1)
+        self.assertEqual(prefs["timestep"], 12)
+        self.assertEqual(load_dataset_view_prefs(collection, "mongo-1")["timestep"], 12)
+        self.assertIsNone(load_dataset_view_prefs(collection, "missing"))
 
     def test_owner_check_rejects_public_sessions(self):
         doc = {"user": "owner@example.com", "user_email": "owner@example.com"}
